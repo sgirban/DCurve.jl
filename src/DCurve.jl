@@ -6,7 +6,9 @@ using Random
 include("constructors.jl")
 include("indexing.jl")
 include("generators.jl")
+include("transforms.jl")
 include("plotting.jl")
+include("iterators.jl")
 include("io.jl")
 
 Base.eltype(::DiscreteCurve{T}) where {T} = T
@@ -37,5 +39,14 @@ export DiscreteCurve,
        save_pcd, load_pcd,
        save_csv, load_csv,
        save_json, load_json,
-       save_vtp, load_vtp
+       save_vtp, load_vtp,
+       centroid, center, center!,
+       translate, translate!,
+       scale, scale!,
+       rotate, rotate!,
+       transform, transform!,
+       pointsof, edgesof,
+       signed_area, orientation,
+       isclockwise, iscounterclockwise,
+       curveplot, curveplot!
 end

@@ -212,6 +212,10 @@ function Plots.plot(c::DiscreteCurve; prefer_makie::Bool = true, kwargs...)
     return _render_plots!(plt, c; kwargs...)
 end
 
+function Plots.plot!(plt::Plots.Plot, c::DiscreteCurve; kwargs...)
+    return _render_plots!(plt, c; kwargs...)
+end
+
 function Plots.plot!(plt::Plots.AbstractPlot, c::DiscreteCurve; kwargs...)
     return _render_plots!(plt, c; kwargs...)
 end

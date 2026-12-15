@@ -302,4 +302,188 @@ using DCurve
             @test c_closed[()] == pts[:, Int[]]
         end
     end
+
+    @testset "9. Geometric Transforms (1D–4D)" begin
+        c1 = DiscreteCurve([1.0, 3.0, 5.0])
+        @test centroid(c1) ≈ [3.0]
+        c1_t = translate(c1, 2.0)
+        @test c1_t.points ≈ [3.0 5.0 7.0]
+        @test c1.points ≈ [1.0 3.0 5.0]
+        translate!(c1_t, -2.0)
+        @test c1_t.points ≈ c1.points
+        @test_throws DimensionMismatch translate(c1, [1.0, 2.0])
+
+        sq = polygon_curve(4; radius = 1.0, T = Float64)
+        @test centroid(sq) ≈ [0.0, 0.0] atol = 1e-12
+        sq_shifted = translate(sq, [3.0, -4.0])
+        @test centroid(sq_shifted) ≈ [3.0, -4.0] atol = 1e-12
+        @test centroid(center(sq_shifted)) ≈ [0.0, 0.0] atol = 1e-12
+        center!(sq_shifted)
+        @test centroid(sq_shifted) ≈ [0.0, 0.0] atol = 1e-12
+
+        # Scaling with uniform & per-axis factors and pivots
+        sq_s = scale(sq, [2.0, 3.0])
+        @test maximum(abs, sq_s.points[1, :]) ≈ 2.0 atol = 1e-12
+        @test maximum(abs, sq_s.points[2, :]) ≈ 3.0 atol = 1e-12
+
+        sq_off = translate(sq, [5.0, 5.0])
+        sq_piv = scale(sq_off, 2.0; pivot = :centroid)
+        @test centroid(sq_piv) ≈ [5.0, 5.0] atol = 1e-12
+        @test_throws DimensionMismatch scale(sq, [1.0, 2.0, 3.0])
+
+        # 2D rotation
+        seg2 = DiscreteCurve([1.0 2.0; 0.0 0.0])
+        seg2_rot = rotate(seg2, π / 2)
+        @test seg2_rot.points ≈ [0.0 0.0; 1.0 2.0] atol = 1e-12
+        seg2_piv = rotate(seg2, π; pivot = [1.0, 0.0])
+        @test seg2_piv.points ≈ [1.0 0.0; 0.0 0.0] atol = 1e-12
+        @test_throws ArgumentError rotate(c1, π / 2)
+
+        # 3D axis-angle rotation
+        seg3 = DiscreteCurve([1.0 0.0; 0.0 1.0; 0.0 0.0])
+        seg3_rot = rotate(seg3, [0.0, 0.0, 1.0], π / 2)
+        @test seg3_rot.points ≈ [0.0 -1.0; 1.0 0.0; 0.0 0.0] atol = 1e-12
+        @test_throws ArgumentError rotate(seg3, [0.0, 0.0, 0.0], 1.0)
+        @test_throws ArgumentError rotate(seg2, [0.0, 0.0, 1.0], 1.0)
+
+        # Affine & callable transforms in 4D
+        c4 = DiscreteCurve(ones(Float64, 4, 3))
+        A = Matrix{Float64}(2I, 4, 4)
+        b = [1.0, 2.0, 3.0, 4.0]
+        c4_aff = transform(c4, A, b)
+        @test c4_aff.points[:, 1] ≈ [3.0, 4.0, 5.0, 6.0]
+        c4_fn = transform(c4, x -> x .+ 1.0)
+        @test all(c4_fn.points .== 2.0)
+    end
+
+    @testset "10. Orientation & Zero-Allocation Iterators" begin
+        # Counter-clockwise unit square
+        ccw_sq = DiscreteCurve([0.0 1.0 1.0 0.0; 0.0 0.0 1.0 1.0]; closed = true)
+        @test signed_area(ccw_sq) ≈ 1.0
+        @test orientation(ccw_sq) === :counterclockwise
+        @test iscounterclockwise(ccw_sq)
+        @test !isclockwise(ccw_sq)
+
+        # Clockwise unit square
+        cw_sq = DiscreteCurve([0.0 0.0 1.0 1.0; 0.0 1.0 1.0 0.0]; closed = true)
+        @test signed_area(cw_sq) ≈ -1.0
+        @test orientation(cw_sq) === :clockwise
+        @test isclockwise(cw_sq)
+        @test !iscounterclockwise(cw_sq)
+
+        # Collinear and 1D curves
+        col = DiscreteCurve([0.0 1.0 2.0; 0.0 0.0 0.0])
+        @test orientation(col) === :collinear
+        @test orientation(DiscreteCurve([1.0, 2.0, 3.0])) === :none
+
+        # pointsof & edgesof (including SubArray backing and eltype)
+        p_cw = pointsof(ccw_sq, :clockwise)
+        @test length(p_cw) == 4
+        @test !isempty(p_cw)
+        @test eltype(p_cw) <: AbstractVector{Float64}
+        pts_collected = collect(p_cw)
+        @test pts_collected == [ccw_sq.points[:, 4], ccw_sq.points[:, 3], ccw_sq.points[:, 2], ccw_sq.points[:, 1]]
+        @test p_cw[1] == ccw_sq.points[:, 4]
+        @test p_cw[end] == ccw_sq.points[:, 1]
+
+        e_cw = edgesof(ccw_sq, :clockwise)
+        @test length(e_cw) == 4
+        @test eltype(e_cw) <: Tuple{AbstractVector{Float64}, AbstractVector{Float64}}
+        @test e_cw[1] == (ccw_sq.points[:, 4], ccw_sq.points[:, 3])
+        @test e_cw[4] == (ccw_sq.points[:, 1], ccw_sq.points[:, 4])
+
+        # Open curve has M - 1 edges
+        open_c = DiscreteCurve(@view ccw_sq.points[:, 1:3]; closed = false)
+        e_open = edgesof(open_c, :forward)
+        @test length(e_open) == 2
+        @test eltype(pointsof(open_c)) <: AbstractVector{Float64}
+        @test eltype(e_open) <: Tuple{AbstractVector{Float64}, AbstractVector{Float64}}
+        @test_throws ArgumentError pointsof(ccw_sq, :invalid_dir)
+    end
+
+    @testset "11. Multi-Format I/O Roundtrips" begin
+        mktempdir() do dir
+            c2 = circle_curve(16; radius = 2.0, T = Float64)
+            c3 = trefoil_curve(24; T = Float32)
+
+            # Native binary .dcrv (regular + mmap)
+            p_dcrv = joinpath(dir, "circle.dcrv")
+            save_dcrv(p_dcrv, c2)
+            c2_loaded = load_dcrv(p_dcrv)
+            @test c2_loaded.points ≈ c2.points
+            @test isclosed(c2_loaded) == isclosed(c2)
+            c2_mmap = load_dcrv(p_dcrv; mmap = true)
+            @test c2_mmap.points ≈ c2.points
+
+            # Batch curves
+            p_batch = joinpath(dir, "batch.dcrv")
+            save_curves(p_batch, [c2, DiscreteCurve(Float64.(c3.points); closed = isclosed(c3))])
+            batch_loaded = load_curves(p_batch)
+            @test length(batch_loaded) == 2
+            @test batch_loaded[1].points ≈ c2.points
+
+            # OBJ, PLY (ASCII & binary), PCD (ASCII & binary), CSV, JSON, VTP
+            for (ext, saver, loader) in (
+                (".obj", save_obj, load_obj),
+                (".csv", save_csv, load_csv),
+                (".json", save_json, load_json),
+                (".vtp", save_vtp, load_vtp),
+            )
+                fpath = joinpath(dir, "test" * ext)
+                saver(fpath, c2)
+                cl = loader(fpath)
+                @test npoints(cl) == npoints(c2)
+                @test cl.points[1:2, :] ≈ c2.points atol = 1e-6
+            end
+
+            for binary in (false, true)
+                p_ply = joinpath(dir, "test_$(binary).ply")
+                save_ply(p_ply, c3; binary = binary)
+                c_ply = load_ply(p_ply; eltype = Float32)
+                @test c_ply.points ≈ c3.points atol = 1e-5
+
+                p_pcd = joinpath(dir, "test_$(binary).pcd")
+                save_pcd(p_pcd, c3; binary = binary)
+                c_pcd = load_pcd(p_pcd; eltype = Float32)
+                @test c_pcd.points ≈ c3.points atol = 1e-5
+            end
+
+            # Generic dispatch via extension
+            p_auto = joinpath(dir, "auto.vtp")
+            save_curve(p_auto, c3)
+            c_auto = load_curve(p_auto; eltype = Float32)
+            @test c_auto.points ≈ c3.points atol = 1e-5
+        end
+    end
+
+    @testset "12. Plotting Extensions (Makie & Plots)" begin
+        c1 = DiscreteCurve(sin.(range(0, 2π; length = 20)))
+        c2 = circle_curve(24; radius = 1.5)
+        c3 = trefoil_curve(32)
+        c4 = hypercube_curve(4)
+
+        @test_throws ArgumentError curveplot(c4)
+
+        # Test Plots extension first (headless GR)
+        ENV["GKSwstype"] = "100"
+        @eval using Plots
+        plt2 = curveplot(c2; show_vertices = true, show_endpoints = true, show_direction = true)
+        @test plt2 isa Plots.Plot
+        plt1 = curveplot(c1)
+        @test plt1 isa Plots.Plot
+        plt3 = curveplot(c3; show_vertices = true, show_endpoints = true)
+        @test plt3 isa Plots.Plot
+        @test curveplot!(plt2, DCurve.translate(c2, [1.0, 0.0])) === plt2
+
+        # Test Makie extension (CairoMakie)
+        @eval using CairoMakie
+        fig1 = curveplot(c1)
+        @test fig1 isa CairoMakie.Makie.FigureAxisPlot
+        fig2 = curveplot(c2; show_vertices = true, show_endpoints = true, show_direction = true)
+        @test fig2 isa CairoMakie.Makie.FigureAxisPlot
+        fig3 = curveplot(c3; show_vertices = true, show_endpoints = true, show_direction = true)
+        @test fig3 isa CairoMakie.Makie.FigureAxisPlot
+        curveplot!(fig2.axis, DCurve.translate(c2, [0.5, 0.5]))
+        @test Plots.plot(c2; prefer_makie = false) isa Plots.Plot
+    end
 end
