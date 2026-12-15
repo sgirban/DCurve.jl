@@ -17,6 +17,10 @@ makedocs(;
         "Constructors" => "constructors.md",
         "Curve Generators" => "generators.md",
         "Smart Indexing" => "indexing.md",
+        "Geometric Transforms" => "transforms.md",
+        "Orientation & Iterators" => "iterators.md",
+        "Multi-Format I/O" => "io.md",
+        "Plotting" => "plotting.md",
     ],
 )
 
