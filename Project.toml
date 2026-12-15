@@ -19,6 +19,7 @@ DCurvePlotsExt = "Plots"
 
 [compat]
 Makie = "0.21, 0.22, 0.23, 0.24"
+Mmap = "1.10"
 Plots = "1.41"
 julia = "1.10"
 
