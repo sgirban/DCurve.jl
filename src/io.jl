@@ -3,7 +3,7 @@ using Mmap
 const _DCRV_MAGIC = (0x44, 0x43, 0x52, 0x56) # "DCRV"
 const _DCRV_VERSION = 0x01
 const _DCRV_HEADER_BYTES = 32
-const _FORMAT_PRIORITY = (".dcrv", ".bin", ".obj", ".ply", ".pcd", ".csv", ".tsv", ".json")
+const _FORMAT_PRIORITY = (".dcrv", ".bin", ".obj", ".ply", ".pcd", ".vtp", ".csv", ".tsv", ".json")
 
 @inline _dtype_code(::Type{Float16}) = 0x01
 @inline _dtype_code(::Type{Float32}) = 0x02
@@ -650,6 +650,141 @@ function load_pcd(
 end
 
 """
+    save_vtp(path::AbstractString, c::DiscreteCurve; point_data::AbstractDict{<:AbstractString, <:AbstractVector} = Dict{String, Vector{Float64}}())
+
+Export a [`DiscreteCurve`](@ref) to ParaView's native VTK XML PolyData (`.vtp`) format
+with `<Lines>` polyline connectivity and optional per-vertex scalar fields in `point_data`
+(e.g., `Dict("curvature" => κ)`). Automatically includes a `"vertex_index"` scalar array
+for coloring along the curve in ParaView.
+"""
+function save_vtp(
+    path::AbstractString,
+    c::DiscreteCurve;
+    point_data::AbstractDict{<:AbstractString, <:AbstractVector} = Dict{String, Vector{Float64}}(),
+)
+    pts3, orig_dim = _to_3d_host(c)
+    M = size(pts3, 2)
+    closed = isclosed(c) && M >= 2
+    n_lines = M >= 2 ? 1 : 0
+    n_conn = M >= 2 ? (closed ? M + 1 : M) : 0
+    vtk_type = eltype(pts3) === Float32 ? "Float32" : "Float64"
+
+    for (name, vals) in point_data
+        length(vals) == M || throw(ArgumentError("point_data[\"$name\"] length ($(length(vals))) must match npoints ($M)."))
+    end
+
+    open(path, "w") do io
+        println(io, """<?xml version="1.0"?>""")
+        println(io, """<!-- DCurve.jl ParaView PolyData: dim=$(orig_dim), closed=$(isclosed(c)) -->""")
+        println(io, """<VTKFile type="PolyData" version="0.1" byte_order="LittleEndian">""")
+        println(io, """  <PolyData>""")
+        println(io, """    <Piece NumberOfPoints="$(M)" NumberOfVerts="0" NumberOfLines="$(n_lines)" NumberOfStrips="0" NumberOfPolys="0">""")
+
+        println(io, """      <Points>""")
+        println(io, """        <DataArray type="$(vtk_type)" NumberOfComponents="3" format="ascii">""")
+        for j in 1:M
+            println(io, "          ", pts3[1, j], ' ', pts3[2, j], ' ', pts3[3, j])
+        end
+        println(io, """        </DataArray>""")
+        println(io, """      </Points>""")
+        println(io, """      <Lines>""")
+        println(io, """        <DataArray type="Int32" Name="connectivity" format="ascii">""")
+        if n_conn > 0
+            print(io, "          ")
+            for j in 0:(M - 1)
+                j > 0 && print(io, ' ')
+                print(io, j)
+            end
+            closed && print(io, " 0")
+            println(io)
+        end
+        println(io, """        </DataArray>""")
+        println(io, """        <DataArray type="Int32" Name="offsets" format="ascii">""")
+        n_conn > 0 && println(io, "          ", n_conn)
+        println(io, """        </DataArray>""")
+        println(io, """      </Lines>""")
+
+        println(io, """      <PointData Scalars="vertex_index">""")
+        println(io, """        <DataArray type="Int32" Name="vertex_index" format="ascii">""")
+        print(io, "          ")
+        for j in 0:(M - 1)
+            j > 0 && print(io, ' ')
+            print(io, j)
+        end
+        println(io)
+        println(io, """        </DataArray>""")
+        for (name, vals) in point_data
+            arr_type = eltype(vals) <: Integer ? "Int32" : (eltype(vals) === Float32 ? "Float32" : "Float64")
+            println(io, """        <DataArray type="$(arr_type)" Name="$(name)" format="ascii">""")
+            print(io, "          ")
+            for (k, v) in enumerate(vals)
+                k > 1 && print(io, ' ')
+                print(io, v)
+            end
+            println(io)
+            println(io, """        </DataArray>""")
+        end
+        println(io, """      </PointData>""")
+
+        println(io, """    </Piece>""")
+        println(io, """  </PolyData>""")
+        println(io, """</VTKFile>""")
+    end
+    return path
+end
+
+"""
+    load_vtp(path::AbstractString; eltype::Type{T} = Float64, closed::Union{Nothing, Bool} = nothing, dim::Union{Nothing, Int} = nothing)
+
+Load a [`DiscreteCurve`](@ref) from an ASCII ParaView `.vtp` (VTK XML PolyData) file.
+"""
+function load_vtp(
+    path::AbstractString;
+    eltype::Type{T} = Float64,
+    closed::Union{Nothing, Bool} = nothing,
+    dim::Union{Nothing, Int} = nothing,
+) where {T<:Number}
+    text = read(path, String)
+
+    m_dim = match(r"dim=(\d+)", text)
+    meta_dim = m_dim !== nothing ? parse(Int, m_dim.captures[1]) : nothing
+
+    m_cl = match(r"closed=(true|false)", text)
+    meta_closed = m_cl !== nothing ? (m_cl.captures[1] == "true") : nothing
+
+    m_pts = match(r"<Points>\s*<DataArray[^>]*>(.*?)</DataArray>\s*</Points>"s, text)
+    m_pts === nothing && throw(ArgumentError("No ASCII <Points> DataArray found in VTP file '$path'."))
+    coords = parse.(T, split(strip(m_pts.captures[1])))
+    length(coords) % 3 == 0 || throw(ArgumentError("Invalid coordinate count in VTP file '$path'."))
+    n_verts = div(length(coords), 3)
+    raw_verts = [(coords[3j - 2], coords[3j - 1], coords[3j]) for j in 1:n_verts]
+
+    detected_closed = false
+    ordered_verts = raw_verts
+    m_conn = match(r"<Lines>.*?<DataArray[^>]*Name=\"connectivity\"[^>]*>(.*?)</DataArray>"s, text)
+    if m_conn !== nothing && !isempty(strip(m_conn.captures[1]))
+        idxs = parse.(Int, split(strip(m_conn.captures[1]))) .+ 1
+        if length(idxs) >= 2 && idxs[1] == idxs[end]
+            detected_closed = true
+            pop!(idxs)
+        end
+        ordered_verts = [raw_verts[i] for i in idxs]
+    end
+
+    target_dim = dim !== nothing ? dim : (meta_dim !== nothing ? meta_dim : 3)
+    M = length(ordered_verts)
+    pts = Matrix{T}(undef, target_dim, M)
+    for j in 1:M
+        pts[1, j] = ordered_verts[j][1]
+        target_dim >= 2 && (pts[2, j] = ordered_verts[j][2])
+        target_dim >= 3 && (pts[3, j] = ordered_verts[j][3])
+    end
+
+    is_cl = closed !== nothing ? closed : (meta_closed !== nothing ? meta_closed : detected_closed)
+    return DiscreteCurve(pts; closed = is_cl)
+end
+
+"""
     save_csv(path::AbstractString, c::DiscreteCurve; delim::Char = ',', header::Bool = true, include_meta::Bool = true)
 
 Save a [`DiscreteCurve`](@ref) as a CSV/TSV file with one vertex per row (`M × D`).
@@ -871,12 +1006,14 @@ function save_curve(path::AbstractString, c::DiscreteCurve; kwargs...)
         return save_pcd(target_path, c; kwargs...)
     elseif ext == ".csv"
         return save_csv(target_path, c; delim = ',', kwargs...)
+    elseif ext == ".vtp"
+        return save_vtp(target_path, c; kwargs...)
     elseif ext == ".tsv"
         return save_csv(target_path, c; delim = '\t', kwargs...)
     elseif ext == ".json"
         return save_json(target_path, c; kwargs...)
     else
-        throw(ArgumentError("Unsupported file extension '$ext'. Use .dcrv, .obj, .ply, .pcd, .csv, .tsv, or .json."))
+        throw(ArgumentError("Unsupported file extension '$ext'. Use .dcrv, .obj, .ply, .pcd, .vtp, .csv, .tsv, or .json."))
     end
 end
 
@@ -887,7 +1024,7 @@ save_curve(c::DiscreteCurve, path::AbstractString; kwargs...) = save_curve(path,
 
 Load a [`DiscreteCurve`](@ref). If `path` omits a file extension (e.g., `load_curve("curve")`),
 searches matching files with `.dcrv` taking highest priority:
-`.dcrv` > `.bin` > `.obj` > `.ply` > `.pcd` > `.csv` > `.tsv` > `.json`.
+`.dcrv` > `.bin` > `.obj` > `.ply` > `.pcd` > `.vtp` > `.csv` > `.tsv` > `.json`.
 """
 function load_curve(path::AbstractString; kwargs...)
     resolved_path, ext = _resolve_load_path(path)
@@ -906,6 +1043,8 @@ function load_curve(path::AbstractString; kwargs...)
         return load_csv(resolved_path; delim = '\t', kwargs...)
     elseif ext == ".json"
         return load_json(resolved_path; kwargs...)
+    elseif ext == ".vtp"
+        return load_vtp(resolved_path; kwargs...)
     else
         throw(ArgumentError("Unsupported file extension '$ext'."))
     end

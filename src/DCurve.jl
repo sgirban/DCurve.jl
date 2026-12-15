@@ -36,5 +36,6 @@ export DiscreteCurve,
        save_ply, load_ply,
        save_pcd, load_pcd,
        save_csv, load_csv,
-       save_json, load_json
+       save_json, load_json,
+       save_vtp, load_vtp
 end
