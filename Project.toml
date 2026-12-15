@@ -18,6 +18,7 @@ DCurveMakieExt = "Makie"
 DCurvePlotsExt = "Plots"
 
 [compat]
+LinearAlgebra = "1.10"
 Makie = "0.21, 0.22, 0.23, 0.24"
 Plots = "1.41"
 julia = "1.10"
